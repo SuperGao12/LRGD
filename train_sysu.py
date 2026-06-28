@@ -53,6 +53,35 @@ import warnings
 warnings.filterwarnings("ignore")
 
 
+def sinkhorn_solver(P, lambda_sk=25, max_iter=500):
+    tt = time.time()
+
+    num_instance = P.shape[0]
+    num_clusters = P.shape[1]
+
+    alpha = torch.ones((num_instance, 1)) / num_instance  # initial value for alpha
+    beta = torch.ones((num_clusters, 1)) / num_clusters  # initial value for beta
+
+    inv_K = 1. / num_instance
+    inv_N = 1. / num_clusters
+    PS = torch.exp(-lambda_sk * P)
+
+    err = 1e6
+    step = 0
+
+    while err > 1e-1 and step < max_iter:
+        alpha = inv_K / (torch.mm(PS, beta))  # (KxN) @ (N,1) = K x 1
+        beta_new = inv_N / (torch.mm(alpha.t(), PS)).T  # ((1,K) @ (KxN)).t() = N x 1
+        if step % 10 == 0:
+            err = np.nansum(np.abs(beta / beta_new - 1))
+        beta = beta_new
+        step += 1
+
+    print("Sinkhorn-Knopp   Error: {:.3f}   Total step: {}   Total time: {:.3f}".format(err, step, time.time() - tt))
+    P_out = torch.diag(alpha.squeeze()).mm(PS).mm(torch.diag(beta.squeeze()))
+
+    return P_out
+
 def get_data(name, data_dir, trial=0):
     dataset = datasets.create(name, root=data_dir, trial=trial)
     return dataset
@@ -507,16 +536,6 @@ def main_worker_stage1(args,log_s1_name):
         cluster_features_rgb = generate_cluster_features(pseudo_labels_rgb, features_rgb)
 
 
-        # memory_ir = ClusterMemory(model.module.num_features*cls_token_num, num_cluster_ir, temp=args.temp,
-        #                        momentum=args.momentum0, use_hard=args.use_hard).cuda()
-        # memory_rgb = ClusterMemory(model.module.num_features*cls_token_num, num_cluster_rgb, temp=args.temp,
-        #                        momentum=args.momentum0, use_hard=args.use_hard).cuda()
-        # memory_ir.features = F.normalize(cluster_features_ir, dim=1).cuda()
-        # memory_rgb.features = F.normalize(cluster_features_rgb, dim=1).cuda()
-        # del cluster_features_rgb, cluster_features_ir
-        #
-        # trainer.memory_ir = memory_ir
-        # trainer.memory_rgb = memory_rgb
 
 
         memory_ir = ClusterMemory(768 * cls_token_num, num_cluster_ir, temp=args.temp, momentum=args.momentum,
@@ -714,16 +733,12 @@ def main_worker_stage2(args,log_s1_name,log_s2_name):
     model = nn.DataParallel(model)  # ,output_device=1)
 
     checkpoint = load_checkpoint(osp.join('logs/' + log_s1_name + '/' + str(trial)+ '/' + 'model_best.pth.tar'))
-    # checkpoint = load_checkpoint(osp.join('./logs/' + 'sysu_s2' + '/' + str(trial), 'model_best.pth.tar'))
     model.load_state_dict(checkpoint['state_dict'])
 
 
     # Optimizer
     params = [{"params": [value]} for _, value in model.named_parameters() if value.requires_grad]
-    # optimizer = torch.optim.Adam(params, lr=args.lr, weight_decay=args.weight_decay)
     optimizer = torch.optim.SGD(params, lr=args.lr1, momentum=0.9, weight_decay=args.weight_decay1) ##########args.lr1
-
-    # lr_scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=args.step_size, gamma=0.1)
     lr_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max = 50, eta_min=1e-7)  # 1e-7
 
     # Trainer
@@ -861,11 +876,7 @@ def main_worker_stage2(args,log_s1_name,log_s2_name):
         pseudo_labels_rgb_hat = correct_label(features_rgb, pseudo_labels_rgb, prototypes_rgb)
 
 
-        # pseudo_labels_ir_hat = pseudo_labels_ir
-        # # pseudo_labels_rgb_hat = correct_label(features_rgb, pseudo_labels_rgb, prototypes_rgb)
-        # pseudo_labels_rgb_hat = pseudo_labels_rgb
         print("Correcting label finished")
-
 
 
         pseudo_labels_rgb2 = torch.from_numpy(pseudo_labels_rgb_hat)
@@ -879,8 +890,6 @@ def main_worker_stage2(args,log_s1_name,log_s2_name):
         cluster_features_rgb, cluster_features_rgb_pa = generate_cluster_features(pseudo_labels_rgb_hat, features_rgb,
                                                                                   features_rgb_pa)
 
-
-
         def update_label(features, pseudo_labels, centers):
             pseudo_labels_hat = copy.deepcopy(pseudo_labels)  # 创建伪标签的深拷贝，避免修改原始标签。
             for i in range(len(features)):
@@ -893,12 +902,8 @@ def main_worker_stage2(args,log_s1_name,log_s2_name):
                     pseudo_labels_hat[i] = c_label  # 更新label
             return pseudo_labels_hat
 
-
-
         pseudo_labels_ir_update = update_label(features_ir, pseudo_labels_ir2, cluster_features_ir)
         pseudo_labels_rgb_update = update_label(features_rgb, pseudo_labels_rgb2, cluster_features_rgb)
-
-
 
         memory_ir = ClusterMemory(768 * cls_token_num, num_cluster_ir, temp=args.temp, momentum=args.momentum,
                                   mode=args.memorybank, smooth=args.smooth,
@@ -937,39 +942,50 @@ def main_worker_stage2(args,log_s1_name,log_s2_name):
 
 
         def shortest_dist(x, y):
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
-            return #####
+            n = len(x)
+            num_parts = cls_token_num
+            part_size = n // num_parts
+
+            x_parts = [x[i * part_size:(i + 1) * part_size] for i in range(num_parts)]
+            y_parts = [y[i * part_size:(i + 1) * part_size] for i in range(num_parts)]
+
+            x_parts_tensor = torch.stack(x_parts)  # 形状为 (num_parts, part_size)
+            y_parts_tensor = torch.stack(y_parts)  # 形状为 (num_parts, part_size)
+
+            distance_matrix = torch.norm(x_parts_tensor.unsqueeze(1) - y_parts_tensor.unsqueeze(0), dim=2)
+
+            dist_sum = distance_matrix.min(dim=1)[0].sum()
+            return dist_sum
 
         def compute_distance_matrix(X, Y):
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
-            return #####
+            N, m = X.size()
+            M, n = Y.size()
+            # 扩展维度以便进行广播
+            X_expanded = X.unsqueeze(1)  # 形状变为 (N, 1, m)
+            Y_expanded = Y.unsqueeze(0)  # 形状变为 (1, M, n)
+            # 计算每对 X[i] 和 Y[j] 之间的距离
+            dist_matrix = torch.zeros(N, M, device=X.device)
+            for i in range(N):
+                dist_matrix[i] = torch.tensor([shortest_dist(X_expanded[i, 0], Y_expanded[0, j]) for j in range(M)])
+            return dist_matrix
 
 
         def min_max_normalize(d: dict) -> dict:
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
+            """
+            对字典 d 的值做 Min-Max 归一化，键保持不变。
+            公式：v' = (v - min) / (max - min)
+            """
+            if not d:
+                return d
 
-            return ####
+            min_val = min(d.values())
+            max_val = max(d.values())
+
+            # 防止除 0
+            if max_val == min_val:
+                return {k: 0.0 for k in d}
+
+            return {k: (v - min_val) / (max_val - min_val) for k, v in d.items()}
 
 
         X = cluster_features_rgb_pa
@@ -977,17 +993,22 @@ def main_worker_stage2(args,log_s1_name,log_s2_name):
 
         distance_matrix = compute_distance_matrix(X, Y)
 
-        # distance_matrix = torch.cdist(cluster_features_rgb,cluster_features_ir)
-
         ####################### OTPM
         print("Optimal Transport Pseudo-label Matching")
         cost = distance_matrix
         a = np.ones(cost.shape[0]) / cost.shape[0]
         b = np.ones(cost.shape[1]) / cost.shape[1]
         M = np.array(cost)
-        result = ot.sinkhorn(a, b, M, reg=1, numItermax=5000, stopThr=1e-5)
+        result = ot.sinkhorn(a, b, M, reg=3, numItermax=5000, stopThr=1e-5)
+
+        # cost = (cost - cost.min()) / (cost.max()-cost.min())
+        # result = sinkhorn_solver(cost)
+        # print(result)
+        # result = np.array(result)
+
         assign1 = np.argmax(result, axis=1)
         assign2 = np.argmax(result, axis=0)
+
         i2r = {}
         r2i = {}
         for i in range(num_cluster_rgb):
@@ -1008,6 +1029,10 @@ def main_worker_stage2(args,log_s1_name,log_s2_name):
 
         r2i_p = min_max_normalize(r2i_p)
         i2r_p = min_max_normalize(i2r_p)
+
+
+        r2i_all = result  # copy防止覆盖原result
+        i2r_all = result.T
 
 
         pseudo_labels_rgb_list = pseudo_labels_rgb_update.tolist()
@@ -1084,7 +1109,7 @@ def main_worker_stage2(args,log_s1_name,log_s2_name):
 
         trainer.train(epoch, train_loader_ir,train_loader_rgb, optimizer,
                 print_freq=args.print_freq, train_iters=len(train_loader_ir), i2r=i2r, r2i=r2i,
-                i2r_p=i2r_p, r2i_p=r2i_p)
+                i2r_p=i2r_p, r2i_p=r2i_p, r2i_all=r2i_all, i2r_all=i2r_all)
 
         del train_loader_ir, train_loader_rgb
 
@@ -1227,7 +1252,7 @@ if __name__ == '__main__':
     # path
     working_dir = osp.dirname(osp.abspath(__file__))
     parser.add_argument('--data-dir', type=str, metavar='PATH',
-                        default="data/SYSU-MM01/")
+                        default="C:/Users/G/Desktop/TESE1-main/LRGD/data/SYSU-MM01/")
     parser.add_argument('--logs-dir', type=str, metavar='PATH',
                         default=osp.join(working_dir, 'logs'))
     parser.add_argument('--pooling-type', type=str, default='gem')

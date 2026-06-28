@@ -754,11 +754,6 @@ def main_worker_stage2(args, log_s1_name, log_s2_name):
                                                  testset=sorted(dataset_rgb.train))
             features_rgb,features_rgb_pa,ture_ids_rgb = extract_features(model, cluster_loader_rgb, print_freq=50, mode=1)
 
-            # import csv
-            # with open("features_rgb_first.csv", "w", newline="") as f:
-            #     writer = csv.DictWriter(f, fieldnames=features_rgb.keys())
-            #     writer.writeheader()
-            #     writer.writerow(features_rgb)
 
             del cluster_loader_rgb,
             features_rgb = torch.cat([features_rgb[f].unsqueeze(0) for f, _, _ in sorted(dataset_rgb.train)], 0)
@@ -774,11 +769,6 @@ def main_worker_stage2(args, log_s1_name, log_s2_name):
                                                 testset=sorted(dataset_ir.train))
             features_ir, features_ir_pa, ture_ids_ir = extract_features(model, cluster_loader_ir, print_freq=50, mode=2)
 
-            # import csv
-            # with open("features_ir_first.csv", "w", newline="") as f:
-            #     writer = csv.DictWriter(f, fieldnames=features_ir.keys())
-            #     writer.writeheader()
-            #     writer.writerow(features_ir)
 
             del cluster_loader_ir
             features_ir = torch.cat([features_ir[f].unsqueeze(0) for f, _, _ in sorted(dataset_ir.train)], 0)
@@ -816,7 +806,6 @@ def main_worker_stage2(args, log_s1_name, log_s2_name):
                     continue
                 centers[labels[i]].append(features[i])
                 centers_pa[labels[i]].append(features_pa[i])
-                # centers_pa[labels[i]] = features_pa[i]
 
             centers = [
                 torch.stack(centers[idx], dim=0).mean(0) for idx in sorted(centers.keys())
@@ -905,6 +894,7 @@ def main_worker_stage2(args, log_s1_name, log_s2_name):
 
 
 
+
         def update_label(features, pseudo_labels, centers):
             pseudo_labels_hat = copy.deepcopy(pseudo_labels)  # 创建伪标签的深拷贝，避免修改原始标签。
             for i in range(len(features)):
@@ -959,48 +949,61 @@ def main_worker_stage2(args, log_s1_name, log_s2_name):
         print('==> Statistics for RGB epoch {}: {} clusters'.format(epoch, num_cluster_rgb))
 
 
+
         def shortest_dist(x, y):
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
-            return #####
+            n = len(x)
+            num_parts = cls_token_num
+            part_size = n // num_parts
+
+            # 将 x 和 y 分成6份
+            x_parts = [x[i * part_size:(i + 1) * part_size] for i in range(num_parts)]
+            y_parts = [y[i * part_size:(i + 1) * part_size] for i in range(num_parts)]
+
+            # 将分块转换为张量
+            x_parts_tensor = torch.stack(x_parts)  # 形状为 (num_parts, part_size)
+            y_parts_tensor = torch.stack(y_parts)  # 形状为 (num_parts, part_size)
+
+            # 计算距离矩阵
+            distance_matrix = torch.norm(x_parts_tensor.unsqueeze(1) - y_parts_tensor.unsqueeze(0), dim=2)
+            dist_sum= distance_matrix.min(dim=1)[0].sum()
+
+            return dist_sum
 
         def compute_distance_matrix(X, Y):
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
-            return #####
-
+            N, m = X.size()
+            M, n = Y.size()
+            # 扩展维度以便进行广播
+            X_expanded = X.unsqueeze(1)  # 形状变为 (N, 1, m)
+            Y_expanded = Y.unsqueeze(0)  # 形状变为 (1, M, n)
+            # 计算每对 X[i] 和 Y[j] 之间的距离
+            dist_matrix = torch.zeros(N, M, device=X.device)
+            for i in range(N):
+                dist_matrix[i] = torch.tensor([shortest_dist(X_expanded[i, 0], Y_expanded[0, j]) for j in range(M)])
+            return dist_matrix
 
         def min_max_normalize(d: dict) -> dict:
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
-            #############################
+            """
+            对字典 d 的值做 Min-Max 归一化，键保持不变。
+            公式：v' = (v - min) / (max - min)
+            """
+            if not d:
+                return d
 
-            return ####
+            min_val = min(d.values())
+            max_val = max(d.values())
 
+            # 防止除 0
+            if max_val == min_val:
+                return {k: 0.0 for k in d}
+
+            return {k: (v - min_val) / (max_val - min_val) for k, v in d.items()}
 
         X = cluster_features_rgb_pa
         Y = cluster_features_ir_pa
-
         distance_matrix = compute_distance_matrix(X, Y)
 
-        # distance_matrix = torch.cdist(cluster_features_rgb,cluster_features_ir)
+
+        # distance_matrix = torch.cdist(cluster_features_rgb, cluster_features_ir)
 
         ####################### OTPM
         print("Optimal Transport Pseudo-label Matching")
@@ -1032,6 +1035,8 @@ def main_worker_stage2(args, log_s1_name, log_s2_name):
         i2r_p = min_max_normalize(i2r_p)
 
 
+        r2i_all = result 
+        i2r_all = result.T
 
 
         pseudo_labels_rgb_list = pseudo_labels_rgb_update.tolist()
@@ -1102,8 +1107,10 @@ def main_worker_stage2(args, log_s1_name, log_s2_name):
         train_loader_rgb.new_epoch()
 
 
-        trainer.train(epoch, train_loader_ir, train_loader_rgb, optimizer,
-                      print_freq=args.print_freq, train_iters=len(train_loader_ir), i2r=i2r, r2i=r2i,i2r_p=i2r_p, r2i_p=r2i_p)
+        trainer.train(epoch, train_loader_ir,train_loader_rgb, optimizer,
+                print_freq=args.print_freq, train_iters=len(train_loader_ir), i2r=i2r, r2i=r2i,
+                i2r_p=i2r_p, r2i_p=r2i_p,r2i_all=r2i_all,i2r_all=i2r_all)
+
 
         if epoch >= 0:
             ##############################
@@ -1220,7 +1227,7 @@ if __name__ == '__main__':
     # path
     working_dir = osp.dirname(osp.abspath(__file__))
     parser.add_argument('--data-dir', type=str, metavar='PATH',
-                        default=osp.join(working_dir, 'data/RegDB/'))
+                        default=osp.join(working_dir, 'C:/Users/G/Desktop/TESE1-main/LRGD/data/RegDB/'))
     parser.add_argument('--logs-dir', type=str, metavar='PATH',
                         default=osp.join(working_dir, 'logs'))
     parser.add_argument('--pooling-type', type=str, default='gem')
