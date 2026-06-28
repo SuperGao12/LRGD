@@ -8,7 +8,7 @@ from torch.nn import functional as F
 import math
 import numpy as np
 import os
-from .models.losses import KL_loss,Adapt_Fusion,AdaptiveContrastiveLoss
+from .models.losses import CMDAloss,Adapt_Fusion,AdaptiveContrastiveLoss
 
 
 ##################
@@ -174,17 +174,16 @@ class ClusterContrastTrainer(object):
         self.encoder = encoder
         self.memory_ir = memory
         self.memory_rgb = memory
-        self.memory_hybrid = memory
 
 
         self.dissimilar = Dissimilar(dynamic_balancer=True)
-        self.KLloss = KL_loss()
+        self.CMDAloss = CMDAloss()
         self.Adapt_Fusion = Adapt_Fusion()
-        self.Adaloss = AdaptiveContrastiveLoss()
+        self.HIHCloss = AdaptiveContrastiveLoss()
 
 
     def train(self, epoch, data_loader_ir, data_loader_rgb, optimizer, print_freq=10, train_iters=400, i2r=None,
-              r2i=None, i2r_p=None, r2i_p=None):
+              r2i=None, i2r_p=None, r2i_p=None,r2i_all=None,i2r_all=None):
 
         self.encoder.train()
 
@@ -216,17 +215,20 @@ class ClusterContrastTrainer(object):
             rgb2ir_p_labels = torch.tensor([r2i_p[key.item()] for key in labels_rgb]).cuda()
             ir2rgb_p_labels = torch.tensor([i2r_p[key.item()] for key in labels_ir]).cuda()
 
+
+            r2i_all_labels = torch.tensor([r2i_all[key.item()] for key in labels_rgb]).cuda()
+            i2r_all_labels = torch.tensor([i2r_all[key.item()] for key in labels_ir]).cuda()
+
+
+            half_ir = self.memory_ir.features.shape[0] // 2
+            half_rgb = self.memory_rgb.features.shape[0] // 2
+            f_rgb_updated = self.Adapt_Fusion(f_out_rgb, self.memory_ir.features[:half_ir], r2i_all_labels)
+            f_ir_updated = self.Adapt_Fusion(f_out_ir, self.memory_rgb.features[:half_rgb], i2r_all_labels)
+
+
             Dissimilar_LOSS_ir = self.dissimilar(torch.stack(SDC_ir, dim=1))
             Dissimilar_LOSS_rgb = self.dissimilar(torch.stack(SDC_rgb, dim=1))
             Dissimilar_LOSS = Dissimilar_LOSS_ir + Dissimilar_LOSS_rgb
-
-
-            f_rgb_updated = self.Adapt_Fusion(f_out_rgb, self.memory_ir.features[rgb2ir_labels], self.memory_ir.features[rgb2ir_labels])
-            f_ir_updated = self.Adapt_Fusion(f_out_ir, self.memory_rgb.features[ir2rgb_labels], self.memory_rgb.features[ir2rgb_labels])
-
-            loss_adap_rgb = self.Adaloss(f_out_rgb, f_rgb_updated)
-            loss_adap_ir = self.Adaloss(f_out_ir, f_ir_updated)
-            loss_adap = loss_adap_rgb+loss_adap_ir
 
 
             loss_ir = self.memory_ir(f_out_ir, labels_ir)
@@ -235,9 +237,16 @@ class ClusterContrastTrainer(object):
                                          cross='true') + self.memory_ir(f_out_rgb, rgb2ir_labels.long(),
                                                                         rgb2ir_p_labels, cross='true')
 
-            loss_kl = self.KLloss(f_out_rgb, f_out_ir, self.memory_rgb.features, self.memory_ir.features, r2i, i2r)
+            loss_cmda = self.CMDAloss(f_out_rgb, f_out_ir, self.memory_rgb.features, self.memory_ir.features, r2i, i2r)
+
+            loss_hihc_rgb = self.HIHCloss(f_out_rgb, f_rgb_updated.detach(), labels_rgb)
+            loss_hihc_ir = self.HIHCloss(f_out_ir, f_ir_updated.detach(), labels_ir)
+            loss_hihc = loss_hihc_rgb+loss_hihc_ir
+
+
+
             # loss = loss_ir + loss_rgb + 1.0 * Dissimilar_LOSS + 1.0 * cross_loss + 0.3 * loss_kl + 0.1 * loss_adap # RegDB
-            loss = loss_ir + loss_rgb + 1.0 * Dissimilar_LOSS + 1.0 * cross_loss + 0.3 * loss_kl + 1.0 * loss_adap   # SYSU
+            loss = loss_ir + loss_rgb + 1.0 * Dissimilar_LOSS + 1.0 * cross_loss + 0.3 * loss_cmda + 1.0 * loss_hihc   # SYSU
 
             if (i + 1) % print_freq == 0:
                 print('Epoch: [{}][{}/{}]\t'
@@ -246,12 +255,12 @@ class ClusterContrastTrainer(object):
                       'Loss ir {:.3f}\t'
                       'Loss rgb {:.3f}\t'
                       'Loss cross {:.3f}\t'
-                      'Loss kl {:.3f}\t'
-                      'loss_adap{:.3f}\t'
+                      'Loss cmda {:.3f}\t'
+                      'Loss hihc{:.3f}\t'
 
                       .format(epoch, i + 1, len(data_loader_rgb),
                               batch_time.val, batch_time.avg, losses.val, losses.avg,
-                              loss_ir, loss_rgb, cross_loss, loss_kl, loss_adap))
+                              loss_ir, loss_rgb, cross_loss, loss_cmda, loss_hihc))
 
 
 
